@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sim-toolbox"
+version = "0.1.0"
+description = "Utility functions for my structured illumination microscopy pipeline"
+requires-python = ">=3.10"
+dependencies = ["numpy", "scipy", "scikit-image", "tifffile", "matplotlib"]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
