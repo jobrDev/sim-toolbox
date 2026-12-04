@@ -7,7 +7,11 @@ name = "sim-toolbox"
 version = "0.1.0"
 description = "Utility functions for my structured illumination microscopy pipeline"
 requires-python = ">=3.10"
-dependencies = ["numpy", "scipy", "scikit-image", "tifffile", "matplotlib"]
+
+dependencies = [
+    "numpy", "scipy", "scikit-image", "tifffile", "matplotlib",
+    "microscopy-preprocessing @ git+https://github.com/jobrDev/microscopy-preprocessing.git",
+]
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]
