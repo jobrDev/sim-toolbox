@@ -20,8 +20,7 @@ def subtract_background_sim_stack(
     n_bg : int
         Number of background frames at the end of the stack (>= 1).
     ignore_last : bool
-        If True, drop the very last frame before splitting (e.g. a spurious
-        extra frame at the end of the acquisition).
+        If True, ignore the very last background frame before subtraction.
 
     Returns
     -------
@@ -30,8 +29,6 @@ def subtract_background_sim_stack(
     """
     if n_bg < 1:
         raise ValueError(f"n_bg must be >= 1, got {n_bg}")
-    if ignore_last:
-        stack = stack[:-1]
     if stack.shape[0] <= n_bg:
         raise ValueError(
             f"Stack has {stack.shape[0]} frames, need more than n_bg={n_bg}"
@@ -39,7 +36,17 @@ def subtract_background_sim_stack(
 
     measurements = stack[:-n_bg]
     backgrounds = stack[-n_bg:]
+
+    if ignore_last:
+        backgrounds = backgrounds[:-1]
+
+    if backgrounds.shape[0] == 0:
+        raise ValueError("No background frames remaining after ignoring last frame")
+
     return subtract_mean_background(datr=measurements, background=backgrounds)
+
+
+
 
 
 def auto_detect_n_background(

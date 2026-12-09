@@ -27,7 +27,8 @@ def test_subtract_background_shape():
 def test_subtract_background_ignore_last():
     stack = np.ones((13, 8, 8))
     out = sim_stack.subtract_background_sim_stack(stack, n_bg=3, ignore_last=True)
-    assert out.shape == (9, 8, 8)
+    assert out.shape == (10, 8, 8)
+
 
 
 def test_invalid_n_bg():
