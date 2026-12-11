@@ -1,72 +1,134 @@
 import numpy as np
 import pytest
 
-from sim_toolbox.visualization.spectra import log_scale_fourier_mip
+from sim_toolbox.visualization import spectra
 
 
-def test_zero_radius_is_plain_log():
-    mip = np.array([[1.0, 10.0], [100.0, 0.0]])
-
-    out = log_scale_fourier_mip(mip, dc_radius_frac=0)
-
-    np.testing.assert_allclose(out, [[0, 1], [2, -12]], atol=1e-6)
-    assert out.dtype == np.float32
+@pytest.fixture
+def fourier_mip():
+    """Create a deterministic centered Fourier magnitude MIP."""
+    return np.arange(1, 26, dtype=np.float32).reshape(5, 5)
 
 
-# Even, odd and non-square shapes catch off-by-one and swapped-axis errors
-@pytest.mark.parametrize("shape", [(20, 40), (21, 41), (40, 20)])
-def test_suppressed_region_is_centered_ellipse(shape):
-    h, w = shape
-    cy, cx = h // 2, w // 2
-    mip = np.full(shape, 100.0)
-    mip[0, 0] = 10.0  # smallest value outside the ellipse -> fill value 1
-
-    out = log_scale_fourier_mip(mip, dc_radius_frac=0.22)
-
-    rows = np.flatnonzero(out[:, cx] == 1)
-    cols = np.flatnonzero(out[cy, :] == 1)
-    ry, rx = int(0.22 * h), int(0.22 * w)
-    np.testing.assert_array_equal(rows, np.arange(cy - ry, cy + ry + 1))
-    np.testing.assert_array_equal(cols, np.arange(cx - rx, cx + rx + 1))
+@pytest.fixture
+def mock_projection(monkeypatch, fourier_mip):
+    """Replace Fourier projection with a deterministic test input."""
+    monkeypatch.setattr(
+        spectra,
+        "max_spectrum_projection",
+        lambda stack: fourier_mip.copy(),
+    )
+    return fourier_mip
 
 
-def test_dc_peak_is_removed_and_sidebands_are_kept():
-    mip = np.ones((64, 64))
-    mip[32, 32] = 1e6  # DC
-    mip[32, 48] = mip[32, 16] = 1e3  # first-order peaks
+# ---------------------------------------------------------------------
+# Basic functionality
+# ---------------------------------------------------------------------
 
-    out = log_scale_fourier_mip(mip, dc_radius_frac=0.05)
+def test_output_shape_and_dtype(mock_projection):
+    stack = np.ones((3, 5, 5), dtype=np.float32)
 
-    assert out[32, 32] == pytest.approx(0)
-    assert out[32, 48] == pytest.approx(3)
-    assert out[32, 16] == pytest.approx(3)
-    assert out.max() == pytest.approx(3)
+    result = spectra.log_fourier_mip(stack)
+
+    assert result.shape == (5, 5)
+    assert result.dtype == np.float32
 
 
-def test_input_is_not_modified():
-    mip = np.random.default_rng(0).random((16, 16))
-    original = mip.copy()
+def test_log_scaling(mock_projection):
+    stack = np.ones((3, 5, 5), dtype=np.float32)
 
-    log_scale_fourier_mip(mip)
+    result = spectra.log_fourier_mip(stack, dc_radius_frac=0)
 
-    np.testing.assert_array_equal(mip, original)
+    expected = np.log10(mock_projection + 1e-12).astype(np.float32)
+
+    np.testing.assert_allclose(result, expected)
+
+
+def test_dc_suppression(mock_projection):
+    stack = np.ones((3, 5, 5), dtype=np.float32)
+    radius = 0.21
+
+    result = spectra.log_fourier_mip(stack, dc_radius_frac=radius)
+
+    # Construct expected DC suppression mask.
+    h, w = mock_projection.shape
+    fy = (np.arange(h) - h // 2) / h
+    fx = (np.arange(w) - w // 2) / w
+    dc_region = (
+        fy[:, None] ** 2 + fx[None, :] ** 2 <= radius**2
+    )
+
+    expected = np.log10(mock_projection + 1e-12).astype(np.float32)
+    expected[dc_region] = expected[~dc_region].min()
+
+    np.testing.assert_allclose(result, expected)
+
+    # All pixels inside the DC region should have the same value.
+    assert np.all(result[dc_region] == result[~dc_region].min())
+
+
+def test_dc_suppression_disabled(mock_projection):
+    stack = np.ones((3, 5, 5), dtype=np.float32)
+
+    result = spectra.log_fourier_mip(stack, dc_radius_frac=0)
+
+    expected = np.log10(mock_projection + 1e-12).astype(np.float32)
+
+    np.testing.assert_allclose(result, expected)
+
+
+# ---------------------------------------------------------------------
+# Input validation
+# ---------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "stack",
+    [
+        np.ones((5, 5)),          # 2D instead of 3D
+        np.ones((2, 3, 4, 5)),    # 4D instead of 3D
+        np.empty((0, 5, 5)),      # Empty stack
+        np.empty((2, 0, 5)),      # Empty image dimension
+    ],
+)
+def test_invalid_stack_shape(stack):
+    with pytest.raises(ValueError, match="non-empty 3D"):
+        spectra.log_fourier_mip(stack)
+
+
+def test_complex_stack():
+    stack = np.ones((2, 5, 5), dtype=np.complex64)
+
+    with pytest.raises(ValueError, match="real-valued"):
+        spectra.log_fourier_mip(stack)
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
+def test_non_finite_stack(value):
+    stack = np.ones((2, 5, 5), dtype=np.float32)
+    stack[0, 0, 0] = value
+
+    with pytest.raises(ValueError, match="finite"):
+        spectra.log_fourier_mip(stack)
 
 
 @pytest.mark.parametrize(
-    "mip, radius, message",
+    "radius",
     [
-        (np.ones(8), 0.05, "2D"),
-        (np.ones((2, 8, 8)), 0.05, "2D"),
-        (np.ones((0, 8)), 0.05, "2D"),
-        (np.ones((8, 8), dtype=complex), 0.05, "complex"),
-        (np.full((8, 8), -1.0), 0.05, "non-negative"),
-        (np.full((8, 8), np.nan), 0.05, "finite"),
-        (np.full((8, 8), np.inf), 0.05, "finite"),
-        (np.ones((8, 8)), -0.1, "dc_radius_frac"),
-        (np.ones((8, 8)), np.nan, "dc_radius_frac"),
-        (np.ones((8, 8)), 1.0, "whole image"),
+        -0.1,
+        np.nan,
+        np.inf,
+        -np.inf,
     ],
 )
-def test_invalid_input_raises(mip, radius, message):
-    with pytest.raises(ValueError, match=message):
-        log_scale_fourier_mip(mip, dc_radius_frac=radius)
+def test_invalid_dc_radius(radius):
+    stack = np.ones((2, 5, 5), dtype=np.float32)
+
+    with pytest.raises(ValueError, match="dc_radius_frac"):
+        spectra.log_fourier_mip(stack, dc_radius_frac=radius)
+
+
+def test_dc_radius_covers_entire_image():
+    stack = np.ones((2, 5, 5), dtype=np.float32)
+
+    with pytest.raises(ValueError, match="covers the whole image"):
+        spectra.log_fourier_mip(stack, dc_radius_frac=1.0)

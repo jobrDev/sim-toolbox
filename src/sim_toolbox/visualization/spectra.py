@@ -1,61 +1,77 @@
-# sim_toolbox/visualization/spectra.py
 import numpy as np
+from microscopy_preprocessing import max_spectrum_projection
 
 
-def log_scale_fourier_mip(
-    fourier_mip: np.ndarray, dc_radius_frac: float = 0.05
+def log_fourier_mip(
+    stack: np.ndarray, dc_radius_frac: float = 0.05
 ) -> np.ndarray:
-    """Log-scale a centered Fourier MIP and suppress the DC region for display.
+    """Compute a log-scaled Fourier maximum intensity projection of a stack.
 
-    Pixels inside (or on) an ellipse around the zero frequency are set to the
-    smallest log value found outside it, so that the DC peak does not dominate
-    the display contrast.
+    Computes the Fourier magnitude spectrum of each frame, takes the
+    pixel-wise maximum across all frames, applies logarithmic scaling, and
+    suppresses the DC region for display.
+
+    Pixels inside (or on) a circular region around zero frequency are set
+    to the smallest log value found outside that region, preventing the DC
+    peak from dominating the display contrast.
 
     Parameters
     ----------
-    fourier_mip : np.ndarray
-        Real, non-negative magnitude or power MIP, shape (y, x), with the zero
-        frequency at (y // 2, x // 2), as produced by `np.fft.fftshift`.
+    stack : np.ndarray
+        Real image stack of shape (n_frames, height, width).
     dc_radius_frac : float
-        Semi-axes of the suppressed ellipse as a fraction of image height and
-        width, i.e. its radius in cycles per pixel. Use 0 to disable the
-        suppression. Keep it below the SIM pattern frequency, otherwise the
-        first-order peaks are hidden as well.
+        Radius of the suppressed DC region as a fraction of image dimensions,
+        i.e. in cycles per pixel. Use 0 to disable suppression. Keep it below
+        the SIM pattern frequency, otherwise the first-order peaks may also
+        be hidden.
 
     Returns
     -------
     np.ndarray
-        Log10-scaled image, dtype float32, shape (y, x).
+        Log10-scaled Fourier MIP, dtype float32, shape (height, width).
 
     Raises
     ------
     ValueError
-        If the input is not a non-empty 2D array of finite, real, non-negative
-        values, if `dc_radius_frac` is negative or not finite, or if the
-        ellipse covers the whole image.
+        If the input stack is invalid, contains non-finite values, or if
+        dc_radius_frac is negative, non-finite, or covers the entire image.
     """
-    if fourier_mip.ndim != 2 or fourier_mip.size == 0:
+    if stack.ndim != 3 or stack.size == 0:
         raise ValueError(
-            f"fourier_mip must be a non-empty 2D array, got shape {fourier_mip.shape}"
+            f"stack must be a non-empty 3D array, got shape {stack.shape}"
         )
-    if np.iscomplexobj(fourier_mip):
-        raise ValueError("fourier_mip is complex, pass np.abs(...) instead")
-    if not np.all(np.isfinite(fourier_mip)) or np.any(fourier_mip < 0):
-        raise ValueError("fourier_mip must be finite and non-negative")
+    if np.iscomplexobj(stack):
+        raise ValueError("stack must be real-valued")
+    if not np.all(np.isfinite(stack)):
+        raise ValueError("stack must contain only finite values")
     if not np.isfinite(dc_radius_frac) or dc_radius_frac < 0:
-        raise ValueError(f"dc_radius_frac must be >= 0, got {dc_radius_frac}")
+        raise ValueError(
+            f"dc_radius_frac must be >= 0, got {dc_radius_frac}"
+        )
 
+    # Compute Fourier magnitude maximum intensity projection.
+    fourier_mip = max_spectrum_projection(stack)
+
+    # Apply logarithmic scaling.
     log_mip = np.log10(fourier_mip + 1e-12).astype(np.float32)
+
     if dc_radius_frac == 0:
         return log_mip
 
+    # Define circular DC suppression region in frequency coordinates.
     h, w = fourier_mip.shape
     fy = (np.arange(h) - h // 2) / h
     fx = (np.arange(w) - w // 2) / w
-    dc_region = fy[:, None] ** 2 + fx[None, :] ** 2 <= dc_radius_frac**2
+    dc_region = (
+        fy[:, None] ** 2 + fx[None, :] ** 2 <= dc_radius_frac**2
+    )
 
     if dc_region.all():
-        raise ValueError(f"dc_radius_frac={dc_radius_frac} covers the whole image")
+        raise ValueError(
+            f"dc_radius_frac={dc_radius_frac} covers the whole image"
+        )
 
+    # Replace DC region with the minimum value outside it.
     log_mip[dc_region] = log_mip[~dc_region].min()
+
     return log_mip
