@@ -81,100 +81,80 @@ def log_fourier_mip(
 
 
 
-
-
-def plot_sim_peaks(stack, k_vectors, planes=None, dc_radius_frac=0.05,
-                   radius_frac=0.015, legend=False):
+def plot_illumination_vectors(k_vectors, fft_image=None, marker_size=150):
     """
-    Circle given k-vectors on the Fourier spectrum of a raw SIM stack.
-
-    Parameters
-    ----------
-    stack : ndarray, shape (n_images, N, N) or (n_planes, n_images, N, N)
-    k_vectors : array-like, (ky, kx) offsets from the spectrum centre
-        Shape (n_orientations, 2): one set for the whole stack.
-        Shape (n_planes, n_orientations, 2): one set per focal plane.
-    planes : sequence of int, optional
-        Focal planes to show individually (needs per-plane k_vectors).
-        By default one overview panel (maximum over all images) is drawn.
-    dc_radius_frac : float
-        Radius of the blocked DC region in cycles per pixel.
-    radius_frac : float
-        Circle radius as a fraction of the image size.
-    legend : bool
-        Show the legends.
-
-    Returns
-    -------
-    matplotlib Figure
+    k_vectors: array of shape (n_planes, n_orientations, 2), last axis = (ky, kx),
+               given in pixels relative to the FFT center (DC).
+    fft_image: optional square 2D array (already Fourier transformed and
+               fftshifted, DC at n//2). Drawn as background of the right plot.
     """
-    stack = np.asarray(stack)
-    N = stack.shape[-1]
-    images = stack.reshape(-1, N, N)
+    k_vectors = np.asarray(k_vectors)
+    n_planes, n_orient, _ = k_vectors.shape
 
-    k = np.asarray(k_vectors)
-    per_plane_k = k.ndim == 3
-    if not per_plane_k:
-        k = k[None]
-    n_planes, n_orientations = k.shape[:2]
+    ky = k_vectors[..., 0]
+    kx = k_vectors[..., 1]
+    amplitude = np.hypot(ky, kx)  # shape (n_planes, n_orient)
 
-    if planes is not None and not per_plane_k:
-        raise ValueError("planes needs k_vectors of shape (n_planes, n_or, 2), "
-                         f"got {np.shape(k_vectors)}")
-    if len(images) % n_planes != 0:
-        raise ValueError("number of images does not fit number of planes")
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5))
 
-    # +k and -k are equivalent: align signs before taking the median
-    dot = (k * k[n_planes // 2]).sum(axis=-1, keepdims=True)
-    k = np.where(dot < 0, -k, k)
-    k_median = np.rint(np.median(k, axis=0)).astype(int)
+    # Left: amplitude per focal plane, one line per orientation
+    planes = np.arange(n_planes)
+    for o in range(n_orient):
+        ax1.plot(planes, amplitude[:, o], marker="o", label=f"Orientation {o}")
+    ax1.set_xlabel("Focal plane")
+    ax1.set_ylabel("|k| (amplitude)")
+    ax1.set_title("Vector amplitude per focal plane")
+    ax1.set_xticks(planes)
+    ax1.legend()
+    ax1.grid(alpha=0.3)
 
-    def spectrum(block):
-        # frame by frame keeps the memory use low
-        mip = np.zeros((N, N))
-        for image in block:
-            mip = np.maximum(mip, np.abs(np.fft.fft2(image)))
-        return np.fft.fftshift(mip)
+    # Right: vector positions, image convention (y pointing down)
+    k_min, k_max = amplitude.min(), amplitude.max()
 
-    if planes is None:
-        panels = [("maximum over all images", spectrum(images), k_median)]
+    if fft_image is not None:
+        fft_image = np.asarray(fft_image)
+        cy, cx = fft_image.shape[0] // 2, fft_image.shape[1] // 2
+        ax2.imshow(fft_image, cmap="gray")
+        circle_colors = ("cyan", "yellow")
+        ax2.set_xlabel("x (pixels)")
+        ax2.set_ylabel("y (pixels)")
     else:
-        blocks = images.reshape(n_planes, -1, N, N)
-        panels = [(f"plane {z}", spectrum(blocks[z]), k[z]) for z in planes]
+        cy, cx = 0, 0
+        lim = k_max * 1.1
+        ax2.set_xlim(-lim, lim)
+        ax2.set_ylim(lim, -lim)  # y pointing down
+        circle_colors = ("gray", "black")
+        ax2.axhline(0, color="k", lw=0.5)
+        ax2.axvline(0, color="k", lw=0.5)
+        ax2.grid(alpha=0.3)
+        ax2.set_xlabel("kx")
+        ax2.set_ylabel("ky")
 
-    f = (np.arange(N) - N // 2) / N
-    dc = f[:, None] ** 2 + f[None, :] ** 2 <= dc_radius_frac ** 2
-    colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+    colors = plt.cm.tab10(np.arange(n_orient))
+    for o in range(n_orient):
+        if fft_image is not None:
+            # hollow rings so the peak stays visible in the center
+            ax2.scatter(cx + kx[:, o], cy + ky[:, o], facecolors="none",
+                        edgecolors=colors[o], s=marker_size, linewidths=1.5,
+                        label=f"Orientation {o}")
+            ax2.scatter(cx - kx[:, o], cy - ky[:, o], facecolors="none",
+                        edgecolors=colors[o], s=marker_size, linewidths=1.0,
+                        alpha=0.6)
+        else:
+            ax2.scatter(cx + kx[:, o], cy + ky[:, o], color=colors[o],
+                        s=marker_size / 5, label=f"Orientation {o}")
+            ax2.scatter(cx - kx[:, o], cy - ky[:, o], facecolors="none",
+                        edgecolors=colors[o], s=marker_size / 5)
 
-    show_drift = n_planes > 1
-    n_cols = len(panels) + show_drift
-    fig, axes = plt.subplots(1, n_cols, figsize=(6 * n_cols, 6),
-                             squeeze=False, layout="constrained")
+    # Circles for smallest and largest |k|
+    ax2.add_patch(Circle((cx, cy), k_min, fill=False, color=circle_colors[0],
+                             ls="--", lw=1, label=f"min |k| = {k_min:.2f}"))
+    ax2.add_patch(Circle((cx, cy), k_max, fill=False, color=circle_colors[1],
+                             ls="--", lw=1, label=f"max |k| = {k_max:.2f}"))
 
-    for ax, (title, magnitude, vectors) in zip(axes[0], panels):
-        image = np.log10(magnitude + 1e-12)
-        image[dc] = image[~dc].min()
-        ax.imshow(image, cmap="gray")
-        for i, (ky, kx) in enumerate(vectors):
-            ax.add_patch(Circle((N // 2 + kx, N // 2 + ky), radius_frac * N,
-                                fill=False, edgecolor=colors[i % len(colors)],
-                                linewidth=1.5,
-                                label=f"orientation {i}: ({ky}, {kx})"))
-        ax.set_title(title)
-        if legend:
-            ax.legend(loc="upper right", fontsize=8)
-        ax.set_axis_off()
+    ax2.set_aspect("equal")
+    ax2.set_title("Vector positions (filled = measured, hollow = mirrored)")
+    ax2.legend(fontsize=8)
 
-    if show_drift:
-        ax = axes[0, -1]
-        deviation = np.linalg.norm(k - k_median, axis=-1)
-        for i in range(n_orientations):
-            ax.plot(deviation[:, i], marker="o",
-                    color=colors[i % len(colors)], label=f"orientation {i}")
-        ax.set_xlabel("focal plane")
-        ax.set_ylabel("distance from median k-vector (pixels)")
-        ax.set_title("consistency over depth")
-        if legend:
-            ax.legend(fontsize=8)
-
-    return fig
+    plt.tight_layout()
+    plt.show()

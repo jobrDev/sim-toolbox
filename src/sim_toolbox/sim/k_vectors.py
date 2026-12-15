@@ -47,7 +47,7 @@ def approx_k_vectors(stack, otf_cutoff, n_phases=3, n_orientations=3):
 
         # Remove the widefield part, keep the modulation
         modulation = images - images.mean(axis=1, keepdims=True)
-
+    
         # FFT each image, THEN average the magnitudes over the phases
         spectra = np.fft.fftshift(np.fft.fft2(modulation), axes=(-2, -1))
         magnitude = np.abs(spectra).mean(axis=1)
